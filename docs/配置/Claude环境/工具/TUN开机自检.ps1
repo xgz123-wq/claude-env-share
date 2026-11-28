@@ -225,11 +225,12 @@ if (-not (Test-TunWanted)) {
       $outcome = '只看不动：本该补'
       break
     }
+    $sent = '已发送'
     try {
       if ($s.CoreEnable) { Invoke-ClashPatch '{"tun":{"enable":false}}'; Start-Sleep -Seconds 2 }
       Invoke-ClashPatch '{"tun":{"enable":true}}'
     } catch {
-      Write-Log "第 $fixes 次（$when）：$plan 发送失败：$($_.Exception.Message)"
+      $sent = "发送失败（$($_.Exception.Message)）："
     }
     # 发送成功不等于起来了：每秒看一次，最多看 $verifySeconds 秒，结果写进日志。
     $v = $null
@@ -240,9 +241,9 @@ if (-not (Test-TunWanted)) {
       if ((Test-TunUp $v) -or -not $v.Network) { $took = $i; break }
     }
     if (Test-TunUp $v) {
-      Write-Log "第 $fixes 次（$when）：已发送$plan，$took 秒内起来"
+      Write-Log "第 $fixes 次（$when）：$sent$plan，$took 秒内起来"
     } else {
-      Write-Log "第 $fixes 次（$when）：已发送$plan，没起来（$(Format-State $v)）"
+      Write-Log "第 $fixes 次（$when）：$sent$plan，没起来（$(Format-State $v)）"
     }
     $badSince = $null
     $retryNow = $true
