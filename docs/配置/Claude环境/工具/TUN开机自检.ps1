@@ -11,7 +11,9 @@
 #
 # 什么时候才动手（全部满足）：界面设置要 TUN；内核接口连得上；TUN 没起来；已经有一张真实网卡带默认路由（WiFi 连上了，
 # 11-27、11-28 成功的那两次都是 WiFi 连着时）；这个状态连续 5 秒以上（避开用户自己正在点；内核正常起 TUN 只要约 1 秒）。Windows 在 WiFi 连上约 32 秒时会因没外网断开，所以等待要短。
-# 最多补 3 次，每次之后等 15 秒复查；登录后最多盯 15 分钟，TUN 起来就退出。3 次都不行就弹窗，请用户按断网急救手动处理。
+# 补完 1 秒一看、最多看 5 秒，并把成没成写进日志（PATCH 返回 204 不代表 TUN 起来了：11-28 14:21:18 那次返回成功，TUN 照样没起来）。
+# 没起来且 WiFi 还连着，隔 2 秒再补，不再重等 5 秒——Windows 约 32 秒就断 WiFi，要在这之前多试几次（11-28 14:21 原来等 15 秒复查，第 2 次赶在断 WiFi 之后）。
+# WiFi 断了就停手，等它再连上、稳 5 秒再补。登录后最多盯 15 分钟，TUN 起来就退出；第一次补开 2 分钟后仍没起来就弹一次窗，请用户按断网急救手动处理，脚本继续补到盯满为止（最多 30 次）。
 # 结果和日志在 %LOCALAPPDATA%\ClaudeNetworkGuard\TUN开机自检\（日志.log 留最近 2000 行，最近结果.json 是上一轮）。
 #
 # 用法（pwsh，在 工具 目录下）：
@@ -39,9 +41,11 @@ $stateDir = Join-Path $env:LOCALAPPDATA 'ClaudeNetworkGuard\TUN开机自检'
 $stateFile = Join-Path $stateDir '最近结果.json'
 $logFile = Join-Path $stateDir '日志.log'
 $checkSeconds = 3        # 多久看一次
-$stableSeconds = 5       # 「没起来 + 有网」要连续这么久才动手
-$afterFixSeconds = 15    # 补完等多久复查
-$maxFixes = 3
+$stableSeconds = 5       # WiFi 每次连上后，「没起来 + 有网」要连续这么久才动手（只管这次连上后的第一次补）
+$verifySeconds = 5       # 补完每秒看一次，最多看这么久
+$retryGapSeconds = 2     # 没补上、WiFi 还连着时，隔这么久再补
+$popupAfterSeconds = 120 # 第一次补开后这么久还没起来，弹一次窗
+$maxFixes = 30
 
 function Test-Admin {
   ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -63,7 +67,7 @@ if ($Install) {
   $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes ($WatchMinutes + 5)) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
   $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
   Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $logon -Settings $settings -Principal $principal `
-    -Description "登录后最多盯 $WatchMinutes 分钟：Clash 的 TUN 开机没起来时，经内核接口打开一次 TUN（最多 3 次）。脚本：$PSCommandPath" -Force | Out-Null
+    -Description "登录后最多盯 $WatchMinutes 分钟：Clash 的 TUN 开机没起来时，经内核接口打开 TUN（WiFi 连着时隔 2 秒重试，2 分钟没起来弹窗）。脚本：$PSCommandPath" -Force | Out-Null
   Write-Host "已注册计划任务「$taskName」：每次登录跑一轮，普通权限、不弹黑窗口。删除用 -Uninstall。" -ForegroundColor Green
   return
 }
@@ -156,11 +160,26 @@ function Format-State($s) {
   '内核记的 TUN={0}；TUN 地址 {1} {2}；真实网卡默认路由={3}' -f $(if ($s.CoreEnable) { '开' } else { '关' }), $s.TunIp, $(if ($s.IpPresent) { '在' } else { '不在' }), $(if ($s.Network) { '有' } else { '无' })
 }
 
+function Test-TunUp($s) { $s.CoreOk -and $s.CoreEnable -and $s.IpPresent }
+
+function Show-FailPopup {
+  $message = "Clash 的 TUN 开机没起来，自动打开了 $fixes 次也没成功（$((Get-Date).ToString('HH:mm'))），脚本还在接着试。`n`n可以按桌面「断网急救说明」手动处理：先连 WiFi，连着时在 Clash Verge 里把 TUN 关掉再打开一次。`n`n日志：$logFile"
+  $quoted = $message.Replace("'", "''")
+  $popup = "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show('$quoted', 'TUN 开机自检', 'OK', 'Warning', 'Button1', 'ServiceNotification')"
+  $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($popup))
+  Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', $encoded) -WindowStyle Hidden
+}
+
 $start = Get-Date
 $deadline = $start.AddMinutes($WatchMinutes)
+$bootTime = try { (Get-CimInstance Win32_OperatingSystem).LastBootUpTime } catch { $null }
 $fixes = 0
 $outcome = '超时'
-$badSince = $null
+$badSince = $null      # 这次 WiFi 连上后，「没起来 + 有网」从什么时候开始
+$netSince = $null      # 这次 WiFi 从什么时候有默认路由
+$retryNow = $false     # 上一次补了没起来、WiFi 一直连着：不再等 5 秒
+$firstFixAt = $null
+$popped = $false
 $lastNote = ''
 Write-Log "===== 开始（最多盯 $WatchMinutes 分钟） ====="
 
@@ -170,8 +189,7 @@ if (-not (Test-TunWanted)) {
 } else {
   while ($true) {
     $s = Get-TunState
-    $up = $s.CoreOk -and $s.CoreEnable -and $s.IpPresent
-    if ($up) {
+    if (Test-TunUp $s) {
       $outcome = if ($fixes) { "补了 $fixes 次后 TUN 已起来" } else { 'TUN 正常，不用补' }
       Write-Log ("{0}：{1}" -f $outcome, (Format-State $s))
       break
@@ -183,38 +201,57 @@ if (-not (Test-TunWanted)) {
     if ((Get-Date) -ge $deadline) { Write-Log "盯满 $WatchMinutes 分钟，TUN 仍没起来"; break }
     if (-not (Test-TunWanted)) { $outcome = '用户在 Clash 里关了 TUN，不管'; Write-Log $outcome; break }
 
-    # 内核还没起来、WiFi 还没连：等。
-    if (-not $s.CoreOk -or -not $s.Network) { $badSince = $null; Start-Sleep -Seconds $checkSeconds; continue }
-    if (-not $badSince) { $badSince = Get-Date }
-    if (((Get-Date) - $badSince).TotalSeconds -lt $stableSeconds) { Start-Sleep -Seconds $checkSeconds; continue }
+    # 内核还没起来、WiFi 还没连（或刚被断）：等，WiFi 再连上后重新稳 5 秒。
+    if (-not $s.CoreOk -or -not $s.Network) { $badSince = $null; $netSince = $null; $retryNow = $false; Start-Sleep -Seconds $checkSeconds; continue }
+    if (-not $netSince) { $netSince = Get-Date }
+    if (-not $retryNow) {
+      if (-not $badSince) { $badSince = Get-Date }
+      if (((Get-Date) - $badSince).TotalSeconds -lt $stableSeconds) { Start-Sleep -Seconds $checkSeconds; continue }
+    }
 
     if ($fixes -ge $maxFixes) {
       $outcome = "补了 $maxFixes 次 TUN 仍没起来"
       Write-Log $outcome
-      $message = "Clash 的 TUN 开机没起来，自动打开了 $maxFixes 次也没成功（$((Get-Date).ToString('HH:mm'))）。`n`n请按桌面「断网急救说明」手动处理：先连 WiFi，在 Clash Verge 里把 TUN 关掉再打开一次。`n`n日志：$logFile"
-      $quoted = $message.Replace("'", "''")
-      $popup = "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show('$quoted', 'TUN 开机自检', 'OK', 'Warning', 'Button1', 'ServiceNotification')"
-      $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($popup))
-      if (-not $DryRun) { Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', $encoded) -WindowStyle Hidden }
+      if (-not $DryRun -and -not $popped) { Show-FailPopup; $popped = $true }
       break
     }
 
     $fixes++
+    if (-not $firstFixAt) { $firstFixAt = Get-Date }
     $plan = if ($s.CoreEnable) { '先关再开（内核记成开、但地址不在）' } else { '打开（内核记成关，开机起 TUN 失败）' }
+    $when = '开机后 {0} 秒、WiFi 有路由 {1} 秒' -f $(if ($bootTime) { [int]((Get-Date) - $bootTime).TotalSeconds } else { '?' }), [int]((Get-Date) - $netSince).TotalSeconds
     if ($DryRun) {
-      Write-Log "第 $fixes 次：本该 $plan，只看不动"
+      Write-Log "第 $fixes 次（$when）：本该 $plan，只看不动"
       $outcome = '只看不动：本该补'
       break
     }
     try {
       if ($s.CoreEnable) { Invoke-ClashPatch '{"tun":{"enable":false}}'; Start-Sleep -Seconds 2 }
       Invoke-ClashPatch '{"tun":{"enable":true}}'
-      Write-Log "第 $fixes 次：已$plan，等 $afterFixSeconds 秒复查"
     } catch {
-      Write-Log "第 $fixes 次：$plan 失败：$($_.Exception.Message)"
+      Write-Log "第 $fixes 次（$when）：$plan 发送失败：$($_.Exception.Message)"
+    }
+    # 发送成功不等于起来了：每秒看一次，最多看 $verifySeconds 秒，结果写进日志。
+    $v = $null
+    $took = $null
+    foreach ($i in 1..$verifySeconds) {
+      Start-Sleep -Seconds 1
+      $v = Get-TunState
+      if ((Test-TunUp $v) -or -not $v.Network) { $took = $i; break }
+    }
+    if (Test-TunUp $v) {
+      Write-Log "第 $fixes 次（$when）：已发送$plan，$took 秒内起来"
+    } else {
+      Write-Log "第 $fixes 次（$when）：已发送$plan，没起来（$(Format-State $v)）"
     }
     $badSince = $null
-    Start-Sleep -Seconds $afterFixSeconds
+    $retryNow = $true
+    if (-not $DryRun -and -not $popped -and -not (Test-TunUp $v) -and ((Get-Date) - $firstFixAt).TotalSeconds -ge $popupAfterSeconds) {
+      Write-Log "第一次补开后 $popupAfterSeconds 秒仍没起来，弹窗提醒，脚本继续试"
+      Show-FailPopup
+      $popped = $true
+    }
+    if (-not (Test-TunUp $v)) { Start-Sleep -Seconds $retryGapSeconds }
   }
 }
 
