@@ -102,8 +102,11 @@ function Invoke-Test {
   Write-Log ('Clash 内核：' + ($cores -join '、'))
   Write-Log '① 装开关前（基线）：'
   $before = Invoke-Checks
-  if (-not (Test-Ok $before.经TUN走海外) -or -not (Test-Ok $before.经代理端口到Claude)) {
-    throw '装开关前海外就不通（Clash / TUN / 节点有问题），先修好再试装。'
+  if (-not (Test-Ok $before.经TUN走海外)) {
+    throw '装开关前经 TUN 走海外就不通（Clash / TUN / 节点有问题），先修好再试装。'
+  }
+  if (-not (Test-Ok $before.经代理端口到Claude)) {
+    throw '装开关前经代理端口到 Claude 不通（海外是通的；刚开关过 TUN 或重启过 Clash 时也会这样，等半分钟再装）。'
   }
   $session = $ks::Open($true)
   try {
