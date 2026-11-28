@@ -70,7 +70,7 @@ function Get-ClashPipeName {
   throw ('连不上 Clash 内核接口（Clash Verge 没开，或管道名又变了）；试过：' + ($candidates -join '、'))
 }
 
-# 只读调内核接口，返回解析好的 JSON。用 HTTP/1.0：内核不发 chunked，读到连接关闭就是完整响应。
+# 只读调内核接口，返回解析好的 JSON（写接口只有 TUN开机自检.ps1 自己的 Invoke-ClashPatch，用来开机补开 TUN）。用 HTTP/1.0：内核不发 chunked，读到连接关闭就是完整响应。
 # 连不上或不是 200 就抛异常，由调用方决定怎么报。
 function Invoke-ClashApi {
   param([Parameter(Mandatory)] [string] $Path, [int] $TimeoutMs = 5000)

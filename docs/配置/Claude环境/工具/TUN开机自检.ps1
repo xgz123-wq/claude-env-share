@@ -10,7 +10,7 @@
 # 只动 TUN 开关：不重载规则、不改端口、不重启 Clash、不碰断网开关；规则和 Script.js 结果都不变。
 #
 # 什么时候才动手（全部满足）：界面设置要 TUN；内核接口连得上；TUN 没起来；已经有一张真实网卡带默认路由（WiFi 连上了，
-# 11-27、11-28 成功的那两次都是 WiFi 连着时）；这个状态连续 20 秒以上（避开内核正常启动和用户自己正在点）。
+# 11-27、11-28 成功的那两次都是 WiFi 连着时）；这个状态连续 5 秒以上（避开用户自己正在点；内核正常起 TUN 只要约 1 秒）。Windows 在 WiFi 连上约 32 秒时会因没外网断开，所以等待要短。
 # 最多补 3 次，每次之后等 15 秒复查；登录后最多盯 15 分钟，TUN 起来就退出。3 次都不行就弹窗，请用户按断网急救手动处理。
 # 结果和日志在 %LOCALAPPDATA%\ClaudeNetworkGuard\TUN开机自检\（日志.log 留最近 2000 行，最近结果.json 是上一轮）。
 #
@@ -38,8 +38,8 @@ $taskName = 'ClaudeTUN开机自检'
 $stateDir = Join-Path $env:LOCALAPPDATA 'ClaudeNetworkGuard\TUN开机自检'
 $stateFile = Join-Path $stateDir '最近结果.json'
 $logFile = Join-Path $stateDir '日志.log'
-$checkSeconds = 5        # 多久看一次
-$stableSeconds = 20      # 「没起来 + 有网」要连续这么久才动手
+$checkSeconds = 3        # 多久看一次
+$stableSeconds = 5       # 「没起来 + 有网」要连续这么久才动手
 $afterFixSeconds = 15    # 补完等多久复查
 $maxFixes = 3
 
