@@ -195,6 +195,13 @@ elseif ($guardRangeFile) {
   $guardRanges = @([regex]::Matches([IO.File]::ReadAllText($guardRangeFile), 'RuleID: `([^`]+)`, CIDR: "([^"]+)"') | ForEach-Object { "$($_.Groups[1].Value)=$($_.Groups[2].Value)" } | Sort-Object)
   if (-not $scriptRanges -or (Compare-Object $scriptRanges $guardRanges)) { Add-Result FAIL '卫士网段表' "网段脚本：$($scriptRanges -join '、')；卫士 local.go：$($guardRanges -join '、')；改网段后要同步卫士并重新打包" }
   else { Add-Result PASS '卫士网段表' "卫士 S7 的 $($guardRanges.Count) 个网段与 Anthropic网段直连阻断.ps1 一致" }
+  # 卫士 S8 按固定 GUID 读断网开关的 9 条过滤（v2.7.0 起），GUID 要和 全局断网过滤.cs 的 AllKeys 一致；漂移会让 S8 误报「没装」。
+  $csText = [IO.File]::ReadAllText((Join-Path $envRoot 'Desktop防护\全局断网过滤.cs'))
+  $keyNames = @([regex]::Match($csText, 'AllKeys \{ get \{ return new Guid\[\] \{([^}]+)\}').Groups[1].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+  $scriptKeys = @(foreach ($n in $keyNames) { [regex]::Match($csText, "Guid $n = new Guid\(""([0-9a-fA-F-]+)""\)").Groups[1].Value.ToLower() }) | Sort-Object
+  $guardKeys = @([regex]::Matches([IO.File]::ReadAllText($guardRangeFile), '^\s*"([0-9a-f-]{36})", // ', 'Multiline') | ForEach-Object { $_.Groups[1].Value.ToLower() }) | Sort-Object
+  if ($scriptKeys.Count -ne 9 -or ($scriptKeys -contains '') -or (Compare-Object $scriptKeys $guardKeys)) { Add-Result FAIL '卫士断网开关 GUID' "全局断网过滤.cs：$($scriptKeys.Count) 个；卫士 local.go：$($guardKeys.Count) 个，内容不一致；改 GUID 后要同步卫士 KillSwitchKeys 并重新打包" }
+  else { Add-Result PASS '卫士断网开关 GUID' "卫士 S8 的 9 个 GUID 与 全局断网过滤.cs 一致" }
 }
 
 # 9. 个人信息扫描：只在发布出去的仓库（项目根有 git 远程，也就是分享包）里扫。扫描词放在仓库外的本机文件里，
