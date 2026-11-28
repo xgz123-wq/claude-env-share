@@ -24,7 +24,7 @@
 | 0 前置 | 确认 Windows 10/11、PowerShell 7、Clash Verge Rev、Chrome、Claude Code、Claude Desktop 已安装；用户已导入订阅；新开窗口能直接运行 `pwsh`，不能就把 `C:\Program Files\PowerShell\7` 加进用户 PATH | `README.md`「适用条件」 |
 | 0a 端口预检 | 读 `%APPDATA%\io.github.clash-verge-rev.clash-verge-rev\verge.yaml` 的 `verge_mixed_port`，不是 `43865` 就请用户在 Verge「设置 → Clash 设置 → 端口设置」里改成 `43865`，不要改脚本去迁就；再查 `43866` / `43867` 是否已被非 `verge-mihomo` 的程序监听，有就停下告诉用户。只读这一个字段，不读 `profiles.yaml` | `README.md`「端口说明」 |
 | 1 Clash | 把 `docs/配置/Claude环境/Clash/Clash全局账号通道.js` 装为 Verge 全局扩展脚本；开 TUN、关系统代理；请用户在 `ACCOUNT-US` 手选节点 | `docs/配置/Claude环境/说明/排障与变更.md`「全局扩展脚本 `Script.js` 做的事」 |
-| 2 IPv6 与 DNS | 网卡、Clash 全局、Clash DNS 覆写三层关闭 IPv6 | `docs/配置/Claude环境/说明/排障与变更.md`「DNS 与 IPv6」 |
+| 2 IPv6 与 DNS | 网卡、Clash 全局关闭 IPv6；请用户在 Verge「设置 → DNS 覆写」给当前订阅打开覆写，并在窗口里打开「遵循规则」、域名服务器保留海外 DoH，保存后跑一键总检看「通用 DNS」PASS（订阅自带 DNS 已能让它 PASS 时，覆写开不开由用户定） | `docs/配置/Claude环境/说明/排障与变更.md`「DNS 与 IPv6」 |
 | 3 Claude Code | `~/.claude/settings.json` 的 `env` 设 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` 为 `http://127.0.0.1:43865`，`NO_PROXY` 为 `localhost,127.0.0.1,*.local`；只改 `env`，不动其他字段 | `docs/配置/Claude环境/说明/排障与变更.md`「三个入口的配置位置」 |
 | 4 专用 Chrome | 每个账号建独立浏览器：`创建账号浏览器.ps1 -Alias 账号1`（别名由用户定） | `docs/配置/Claude环境/工具/创建账号浏览器.ps1`、`docs/配置/Claude环境/说明/排障与变更.md`「专用 Chrome」 |
 | 5 Desktop 通道 | `Desktop防护/Claude自动更新管理.ps1 -Action Disable`（管理员）：在 HKLM 同一层写 `disableAutoUpdates` 和 `egressProxyUrl=http://127.0.0.1:43867`；43867 本身由第 1 步的 JS 开好 | `docs/配置/Claude环境/Desktop防护/更新维护说明.md` |

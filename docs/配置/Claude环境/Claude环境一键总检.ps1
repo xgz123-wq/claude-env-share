@@ -124,6 +124,46 @@ if ($Scope -eq 'All') {
     } else {
       Add-Result FAIL 'DNS 防旁路' 'strict-route 或 UDP/TCP 53 劫持缺失'
     }
+
+    # 通用 DNS 按运行配置的结果判，不管它来自订阅还是 DNS 覆写：fake-ip、respect-rules=true、
+    # 主解析器全是加密且不是国内 DNS（11-07 泄露根因）、节点 DNS 不为空（respect-rules 要靠它解析节点）。
+    $dnsBlock = if ($runtimeText -match '(?ms)^dns:\s*\r?\n(.*?)(?=^\S|\z)') { $Matches[1] } else { '' }
+    function Get-DnsList([string] $Key) {
+      if ($dnsBlock -match "(?m)^  $([regex]::Escape($Key)):\s*\[(.*)\]\s*$") {
+        return @($Matches[1] -split ',' | ForEach-Object { $_.Trim().Trim("'`"") } | Where-Object { $_ })
+      }
+      if ($dnsBlock -match "(?ms)^  $([regex]::Escape($Key)):\s*\r?\n((?:^  -[^\r\n]*\r?\n?)+)") {
+        return @($Matches[1] -split '\r?\n' | ForEach-Object { ($_ -replace '^\s*-\s*', '').Trim().Trim("'`"") } | Where-Object { $_ })
+      }
+      @()
+    }
+    $domesticDns = '223\.5\.5\.5|223\.6\.6\.6|119\.29\.29\.29|120\.53\.53\.53|114\.114\.11[45]\.11[45]|180\.76\.76\.76|180\.184\.[12]\.[12]|1\.12\.12\.12|doh\.pub|dot\.pub|alidns\.com|360\.cn|dnspod|onedns'
+    $nameservers = Get-DnsList 'nameserver'
+    $badNameservers = @($nameservers | Where-Object { $_ -notmatch '^(https|tls|quic)://' -or $_ -match $domesticDns })
+    $dnsProblems = @()
+    if ($dnsBlock -notmatch '(?m)^  enable:\s*true\s*$') { $dnsProblems += 'DNS 没开' }
+    if ($dnsBlock -notmatch '(?m)^  enhanced-mode:\s*fake-ip\s*$') { $dnsProblems += '不是 fake-ip' }
+    if ($dnsBlock -notmatch '(?m)^  respect-rules:\s*true\s*$') { $dnsProblems += 'respect-rules 没开（DNS 连接会从本机直连）' }
+    if (-not $nameservers.Count) { $dnsProblems += '没有 nameserver' }
+    if ($badNameservers.Count) { $dnsProblems += "nameserver 有明文或国内 DNS：$($badNameservers -join '、')" }
+    if (-not (Get-DnsList 'proxy-server-nameserver').Count) { $dnsProblems += '没有 proxy-server-nameserver' }
+    # 来源只作说明：当前订阅的 DNS 覆写开关（Clash Verge 按订阅分开存）。
+    $clashDir = Split-Path -Parent $runtime
+    $dnsSource = '来源未知'
+    try {
+      $currentUid = ([regex]::Match((Get-Content -LiteralPath (Join-Path $clashDir 'profiles.yaml') -Raw), '(?m)^current:\s*(\S+)')).Groups[1].Value
+      $vergeText = Get-Content -LiteralPath (Join-Path $clashDir 'verge.yaml') -Raw
+      if ($currentUid) {
+        $overrideOn = ($vergeText -match '(?m)^enable_dns_settings:\s*true') -and
+          ($vergeText -match "(?ms)^  $([regex]::Escape($currentUid)):\s*\r?\n    enabled:\s*true")
+        $dnsSource = if ($overrideOn) { '当前订阅 DNS 覆写：开' } else { '当前订阅 DNS 覆写：关，用订阅自带' }
+      }
+    } catch { }
+    if ($dnsProblems.Count) {
+      Add-Result FAIL '通用 DNS' (($dnsProblems -join '；') + "（$dnsSource）")
+    } else {
+      Add-Result PASS '通用 DNS' "fake-ip；respect-rules=true；nameserver=$($nameservers -join '、')（$dnsSource）"
+    }
   } else {
     Add-Result FAIL 'Clash 运行配置' "缺少文件：$runtime"
   }
