@@ -22,6 +22,7 @@ try {
     'github.com', 'raw.githubusercontent.com', 'registry.npmjs.org', 'storage.googleapis.com',
     'formulae.brew.sh', 'googlesource.com',
     'browser-intake-us5-datadoghq.com',
+    'hcaptcha.com',  # 登录页人机验证，多站共用；三个入口都已进 ACCOUNT-US（2026-12-02 实测）
     'fonts.googleapis.com', 'fonts.gstatic.com',
     'cdnjs.cloudflare.com', 'cdn.jsdelivr.net', 'cdn.tailwindcss.com', 'code.jquery.com', 'unpkg.com'
   )
