@@ -172,6 +172,9 @@ if (Test-Path -LiteralPath $domainFile) {
   try { $domainState = Get-Content -LiteralPath $domainFile -Raw -Encoding utf8 | ConvertFrom-Json } catch { $domainState = $null }
 }
 $domainDue = (-not $domainState) -or ((Get-Date) - [datetime]$domainState.CheckedAt).TotalHours -ge $(if ($domainState.Exit -eq 2) { 1 } else { 24 })
+# 上次有问题、之后改过检查脚本（比如刚登记了共享域名）就立刻重查，不等满 24 小时、不重复弹旧结果。
+$domainScript = Join-Path $envRoot 'Clash\检查Claude官方域名.ps1'
+if ($domainState -and $domainState.Exit -ne 0 -and (Get-Item -LiteralPath $domainScript).LastWriteTime -gt [datetime]$domainState.CheckedAt) { $domainDue = $true }
 if ($domainDue -and -not ($SimulateLoc -or $SimulateFirewallOff)) {
   $domainExit = 2; $unclassified = @(); $domainProblem = ''
   try {
