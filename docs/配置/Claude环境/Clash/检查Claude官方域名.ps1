@@ -20,6 +20,7 @@ try {
   # 一律精确匹配，避免把同一后缀下的 Claude 专属子域误当共享。
   $sharedHosts = @(
     'github.com', 'raw.githubusercontent.com', 'registry.npmjs.org', 'storage.googleapis.com',
+    'api.github.com',  # PR 状态和 auto mode 仓库可见性检查，官方标可选；按 geolocation-!cn 进 ACCOUNT-US（2026-12-06 实测）
     'formulae.brew.sh', 'googlesource.com',
     'browser-intake-us5-datadoghq.com',
     'hcaptcha.com',  # 登录页人机验证，多站共用；三个入口都已进 ACCOUNT-US（2026-12-02 实测）

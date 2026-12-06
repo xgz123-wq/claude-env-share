@@ -7,7 +7,8 @@
 #   防火墙：调同目录上一层的 Anthropic网段直连阻断.ps1（总开关 + 两条网段规则）。
 #   全局断网开关：调 ..\Desktop防护\全局断网开关.ps1 -Action Status -Json，9 条常驻过滤不全就报警（用急救命令解除后忘了重装）。
 #   官方域名：每天一次调 Clash\检查Claude官方域名.ps1，官方清单出现没归类的新域名就报警（交给模型判断要不要加规则）。
-# 弹窗只在「失败项和上次不一样」时弹一次，不会每轮都弹；连不上 Claude、读不到 Clash 只记日志（不会直连，只是用不了）。
+# 弹窗只在「出现上次没有的失败项」时弹一次，不会每轮都弹，别的项恢复时也不把旧问题再弹一遍；连不上 Claude、读不到 Clash 只记日志（不会直连，只是用不了）。
+# 只有「官方域名清单」一项失败时用信息图标、写明可以继续用 Claude：它只说明官方清单多了新域名待归类，不是直连告警。
 # 结果和日志在 %LOCALAPPDATA%\ClaudeNetworkGuard\后台出口巡检\。
 #
 # 用法（pwsh）：
@@ -164,7 +165,7 @@ try {
 }
 
 # 4. 官方域名复核：每天一次（抓取失败 1 小时后重试），调 ..\Clash\检查Claude官方域名.ps1，只访问 Anthropic 官方文档。
-#    有未归类的新域名算失败（会弹窗），由模型判断是否加进 Clash全局账号通道.js；抓取失败只记日志。
+#    有未归类的新域名算失败（会弹一次温和提示），由模型判断是否加进 Clash全局账号通道.js；抓取失败只记日志。
 #    只能发现官方清单里写了的域名；官方没写、程序却在连的新域名，这里发现不了。
 $domainFile = Join-Path $stateDir '官方域名复核.json'
 $domainState = $null
@@ -172,9 +173,9 @@ if (Test-Path -LiteralPath $domainFile) {
   try { $domainState = Get-Content -LiteralPath $domainFile -Raw -Encoding utf8 | ConvertFrom-Json } catch { $domainState = $null }
 }
 $domainDue = (-not $domainState) -or ((Get-Date) - [datetime]$domainState.CheckedAt).TotalHours -ge $(if ($domainState.Exit -eq 2) { 1 } else { 24 })
-# 上次有问题、之后改过检查脚本（比如刚登记了共享域名）就立刻重查，不等满 24 小时、不重复弹旧结果。
-$domainScript = Join-Path $envRoot 'Clash\检查Claude官方域名.ps1'
-if ($domainState -and $domainState.Exit -ne 0 -and (Get-Item -LiteralPath $domainScript).LastWriteTime -gt [datetime]$domainState.CheckedAt) { $domainDue = $true }
+# 上次有问题、之后改过检查脚本（比如刚登记了共享域名）或 Claude 规则清单（刚加了专属域名）就立刻重查，不等满 24 小时、不重复弹旧结果。
+$domainInputs = @((Join-Path $envRoot 'Clash\检查Claude官方域名.ps1'), (Join-Path $envRoot 'Clash\Clash全局账号通道.js'))
+if ($domainState -and $domainState.Exit -ne 0 -and @($domainInputs | Where-Object { (Get-Item -LiteralPath $_).LastWriteTime -gt [datetime]$domainState.CheckedAt })) { $domainDue = $true }
 if ($domainDue -and -not ($SimulateLoc -or $SimulateFirewallOff)) {
   $domainExit = 2; $unclassified = @(); $domainProblem = ''
   try {
@@ -193,7 +194,7 @@ if ($domainState) {
   $when = ([datetime]$domainState.CheckedAt).ToString('MM-dd HH:mm')
   switch ([int]$domainState.Exit) {
     0 { Add-Item PASS '官方域名清单' "全部已归类（$when 查）" }
-    1 { Add-Item FAIL '官方域名清单' ("官方清单出现还没归类的域名：" + (@($domainState.Unclassified) -join '、') + "（$when 查）；把这条发给 Claude，判断要不要加进 Clash 规则") }
+    1 { Add-Item FAIL '官方域名清单' ("官方清单出现还没归类的域名：" + (@($domainState.Unclassified) -join '、') + "（$when 查）；不是直连告警，方便时把这条发给 Claude 归类") }
     default { Add-Item WARN '官方域名清单' "没查成（$when）：$($domainState.Problem)；1 小时后重试" }
   }
 }
@@ -229,8 +230,11 @@ Add-Content -LiteralPath $logFile -Value $logLines -Encoding utf8
 $allLines = @(Get-Content -LiteralPath $logFile -Encoding utf8)
 if ($allLines.Count -gt 3000) { Set-Content -LiteralPath $logFile -Value $allLines[-3000..-1] -Encoding utf8 }
 
-$previousSignature = if ($previous) { [string]$previous.FailSignature } else { '' }
-$shouldPopup = $fails -and ($simulated -or $signature -ne $previousSignature) -and -not $NoPopup
+# 只在出现上次没有的失败项时弹；失败项减少（别的项恢复）不弹，免得把已弹过的旧问题再弹一遍。
+$previousFails = if ($previous -and $previous.FailSignature) { @(([string]$previous.FailSignature).Split('|')) } else { @() }
+$newFails = @($fails | Where-Object { $_.Item -notin $previousFails })
+$shouldPopup = $fails -and ($simulated -or $newFails) -and -not $NoPopup
+$domainOnly = -not @($fails | Where-Object { $_.Item -ne '官方域名清单' })
 
 # 模拟结果不写进「最近结果」，免得下一轮真实巡检把它当成上次状态。
 if (-not $simulated) {
@@ -245,11 +249,13 @@ if (-not $simulated) {
 if ($shouldPopup) {
   $lines = @($fails | ForEach-Object { "● $($_.Item)`n   $($_.Evidence)" })
   $head = if ($simulated) { '【模拟测试，不是真的出问题】' + "`n`n" } else { '' }
+  $advice = if ($domainOnly) { '这不是直连告警：出口、Clash 模式、防火墙这一轮都没有失败，可以继续用 Claude；方便时把上面这条发给 Claude 归类。' } else { '先别用 Claude，处理好后打开环境卫士复查。' }
+  $icon = if ($domainOnly) { 'Information' } else { 'Warning' }
   $message = $head + "Claude 后台出口巡检发现问题（$($now.ToString('HH:mm'))）：`n`n" + ($lines -join "`n`n") +
-    "`n`n先别用 Claude，处理好后打开环境卫士复查。日志：$logFile"
+    "`n`n$($advice)日志：$logFile"
   # 弹窗放到单独的隐藏进程里，巡检本身不被弹窗卡住；ServiceNotification 让弹窗置顶。
   $quoted = $message.Replace("'", "''")
-  $popup = "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show('$quoted', 'Claude 后台出口巡检', 'OK', 'Warning', 'Button1', 'ServiceNotification')"
+  $popup = "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show('$quoted', 'Claude 后台出口巡检', 'OK', '$icon', 'Button1', 'ServiceNotification')"
   $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($popup))
   Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', $encoded) -WindowStyle Hidden
 }
@@ -258,5 +264,5 @@ foreach ($item in $items) {
   $color = @{ PASS = 'Green'; WARN = 'Yellow'; FAIL = 'Red' }[$item.Status]
   Write-Host ("[{0}] {1}：{2}" -f $item.Status, $item.Item, $item.Evidence) -ForegroundColor $color
 }
-Write-Host "总结论 $overall；$(if ($shouldPopup) { '已弹窗' } elseif ($fails -and $NoPopup) { '带 -NoPopup，不弹窗' } elseif ($fails) { '失败项和上次相同，不重复弹窗' } else { '不弹窗' })" -ForegroundColor DarkGray
+Write-Host "总结论 $overall；$(if ($shouldPopup) { '已弹窗' } elseif ($fails -and $NoPopup) { '带 -NoPopup，不弹窗' } elseif ($fails) { '没有新的失败项，不重复弹窗' } else { '不弹窗' })" -ForegroundColor DarkGray
 if ($fails) { exit 2 } elseif ($warns) { exit 1 } else { exit 0 }
