@@ -25,7 +25,8 @@ try {
     'browser-intake-us5-datadoghq.com',
     'hcaptcha.com',  # 登录页人机验证，多站共用；三个入口都已进 ACCOUNT-US（2026-12-02 实测）
     'fonts.googleapis.com', 'fonts.gstatic.com',
-    'cdnjs.cloudflare.com', 'cdn.jsdelivr.net', 'cdn.tailwindcss.com', 'code.jquery.com', 'unpkg.com'
+    'cdnjs.cloudflare.com', 'cdn.jsdelivr.net', 'cdn.tailwindcss.com', 'code.jquery.com', 'unpkg.com',
+    'cdn.plot.ly'  # Artifacts 可加载的图表库 CDN，和上面几个同组；通用端口走 Match 兜底进 ACCOUNT-US（2026-12-09 实测）
   )
   $minHosts = 15  # 当前两份文档各约 25 个；低于此值说明文档结构可能变了
 
