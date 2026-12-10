@@ -8,6 +8,8 @@
 # 所以「界面设置要 TUN（verge.yaml enable_tun_mode: true）」而「内核 /configs 里 tun.enable 为 false，或 TUN 地址不在任何网卡上」就是没起来。
 # 怎么补：经内核命名管道 PATCH /configs {"tun":{"enable":true}}（内核已记成开、只是地址不在时，先发 false 再发 true）。
 # 只动 TUN 开关：不重载规则、不改端口、不重启 Clash、不碰断网开关；规则和 Script.js 结果都不变。
+# 补开前先看内核里有没有 ACCOUNT-US 出口组（2026-12-11 攻防演练加）：开机那次 Clash 配置校验失败时，Clash Verge 2.5.9 会换成自带的基础配置
+# （没有规则、没有 43866/43867、不开 TUN），这时补开 TUN 会让 43865 和整机直连。没有这个组就不补、弹一次窗，宁可断网；修好配置重载后组回来了再照常补。
 #
 # 什么时候才动手（全部满足）：界面设置要 TUN；内核接口连得上；TUN 没起来；已经有一张真实网卡带默认路由（WiFi 连上了，
 # 11-27、11-28 成功的那两次都是 WiFi 连着时）；这个状态连续 5 秒以上（避开用户自己正在点；内核正常起 TUN 只要约 1 秒）。Windows 在 WiFi 连上约 32 秒时会因没外网断开，所以等待要短。
@@ -21,6 +23,7 @@
 #   .\TUN开机自检.ps1 -DryRun         只看不动：判断和日志照常，到要补的时候只记「本该补」，不发 PATCH
 #   .\TUN开机自检.ps1 -Once -DryRun   只看一眼现状就退出
 #   .\TUN开机自检.ps1 -DryRun -SimulateDown   假装 TUN 没起来，验证判断走到「本该补」（必须和 -DryRun 一起用，什么都不改）
+#   .\TUN开机自检.ps1 -DryRun -SimulateDown -SimulateNoGroup   再假装内核里没有 ACCOUNT-US 组，验证判断走到「不补」
 #   .\TUN开机自检.ps1 -Install        注册计划任务「ClaudeTUN开机自检」（登录时跑；要管理员，普通窗口会打印提权命令）
 #   .\TUN开机自检.ps1 -Uninstall      删除这个计划任务（同样要管理员）
 #   .\TUN开机自检.ps1 -Status         看计划任务和最近一次结果
@@ -32,6 +35,7 @@ param(
   [Parameter(ParameterSetName = 'Run')][switch] $DryRun,
   [Parameter(ParameterSetName = 'Run')][switch] $Once,
   [Parameter(ParameterSetName = 'Run')][switch] $SimulateDown,
+  [Parameter(ParameterSetName = 'Run')][switch] $SimulateNoGroup,
   [Parameter(ParameterSetName = 'Run')][ValidateRange(1, 60)][int] $WatchMinutes = 15
 )
 
@@ -98,7 +102,7 @@ if ($Status) {
 }
 
 # ---------- 盯一轮 ----------
-if ($SimulateDown -and -not $DryRun) { throw '-SimulateDown 只能和 -DryRun 一起用' }
+if (($SimulateDown -or $SimulateNoGroup) -and -not $DryRun) { throw '-SimulateDown、-SimulateNoGroup 只能和 -DryRun 一起用' }
 New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
 . (Join-Path $PSScriptRoot '读部署清单.ps1')
 . (Join-Path $PSScriptRoot 'Clash内核管道.ps1')
@@ -162,8 +166,15 @@ function Format-State($s) {
 
 function Test-TunUp($s) { $s.CoreOk -and $s.CoreEnable -and $s.IpPresent }
 
-function Show-FailPopup {
-  $message = "Clash 的 TUN 开机没起来，自动打开了 $fixes 次也没成功（$((Get-Date).ToString('HH:mm'))），脚本还在接着试。`n`n可以按桌面「断网急救说明」手动处理：先连 WiFi，连着时在 Clash Verge 里把 TUN 关掉再打开一次。`n`n日志：$logFile"
+# 内核跑的是不是我们的配置：有 ACCOUNT-US 选择组才算（组名来自 Clash/Clash全局账号通道.js，巡检也按这个名字查）。
+function Test-AccountGroup {
+  if ($SimulateNoGroup) { return $false }
+  try { [string](Invoke-ClashApi -Path '/proxies/ACCOUNT-US').type -eq 'Selector' } catch { $false }
+}
+
+function Show-FailPopup([string] $Message) {
+  if (-not $Message) { $Message = "Clash 的 TUN 开机没起来，自动打开了 $fixes 次也没成功（$((Get-Date).ToString('HH:mm'))），脚本还在接着试。`n`n可以按桌面「断网急救说明」手动处理：先连 WiFi，连着时在 Clash Verge 里把 TUN 关掉再打开一次。`n`n日志：$logFile" }
+  $message = $Message
   $quoted = $message.Replace("'", "''")
   $popup = "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show('$quoted', 'TUN 开机自检', 'OK', 'Warning', 'Button1', 'ServiceNotification')"
   $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($popup))
@@ -180,6 +191,8 @@ $netSince = $null      # 这次 WiFi 从什么时候有默认路由
 $retryNow = $false     # 上一次补了没起来、WiFi 一直连着：不再等 5 秒
 $firstFixAt = $null
 $popped = $false
+$noGroupLogged = $false
+$noGroupPopped = $false
 $lastNote = ''
 Write-Log "===== 开始（最多盯 $WatchMinutes 分钟） ====="
 
@@ -208,6 +221,21 @@ if (-not (Test-TunWanted)) {
       if (-not $badSince) { $badSince = Get-Date }
       if (((Get-Date) - $badSince).TotalSeconds -lt $stableSeconds) { Start-Sleep -Seconds $checkSeconds; continue }
     }
+
+    # 内核里没有 ACCOUNT-US：Clash 用的不是我们的配置（多半是开机配置出错换成了基础配置），补开 TUN 会直连，不补。
+    if (-not (Test-AccountGroup)) {
+      $outcome = '内核里没有 ACCOUNT-US 出口组，不补开 TUN（宁可断网）'
+      if (-not $noGroupLogged) { Write-Log "$outcome；修好 Clash 配置、重载后组回来了会接着补"; $noGroupLogged = $true }
+      if ($DryRun) { break }
+      if (-not $noGroupPopped) {
+        Show-FailPopup "Clash 现在用的不是 Claude 防护配置：内核里没有 ACCOUNT-US 出口组（$((Get-Date).ToString('HH:mm'))）。多半是开机时 Clash 配置出错，Clash Verge 换成了没有规则的备用配置。`n`n为防 Claude 直连，没有自动打开 TUN，电脑会断网。`n`n处理：打开 Clash Verge 看订阅和全局扩展脚本有没有报错，修好后重载；或者把这个窗口截图交给 Claude。`n`n日志：$logFile"
+        $noGroupPopped = $true
+      }
+      $badSince = $null
+      Start-Sleep -Seconds $checkSeconds
+      continue
+    }
+    if ($noGroupLogged -and -not $fixes) { $outcome = '超时'; $noGroupLogged = $false; Write-Log '内核里已有 ACCOUNT-US 出口组，照常补开' }
 
     if ($fixes -ge $maxFixes) {
       $outcome = "补了 $maxFixes 次 TUN 仍没起来"
