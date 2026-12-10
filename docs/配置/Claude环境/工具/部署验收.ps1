@@ -96,8 +96,9 @@ $ks = & (Join-Path $root 'Desktop防护\全局断网开关.ps1') -Action Status 
 Add-Result $(if ($ks.Succeeded) { 'PASS' } else { 'FAIL' }) '7/8 全局断网开关装着' $ks.Evidence
 
 # 9. 出口挂了必须断：设计证据
-$ok9 = $grp.type -eq 'Selector' -and -not (@($grp.all) -contains 'DIRECT') -and $last.proxy -eq $group -and (@($glb.all) -join ',') -eq $group
-Add-Result $(if ($ok9) { 'PASS' } else { 'FAIL' }) '9 出口挂了必须断（设计证据，未实测）' ('出口组类型 {0}（手选，不自动换节点）；含 DIRECT={1}；兜底 → {2}；全局组={3}' -f $grp.type, (@($grp.all) -contains 'DIRECT'), $last.proxy, (@($glb.all) -join ','))
+# 空组时内核塞 COMPATIBLE（等于直连）；JS 已设 empty-fallback: REJECT，这里再防一次（2026-12-11）。
+$ok9 = $grp.type -eq 'Selector' -and -not (@($grp.all) -contains 'DIRECT') -and -not (@($grp.all) -contains 'COMPATIBLE') -and $last.proxy -eq $group -and (@($glb.all) -join ',') -eq $group
+Add-Result $(if ($ok9) { 'PASS' } else { 'FAIL' }) '9 出口挂了必须断（设计证据，未实测）' ('出口组类型 {0}（手选，不自动换节点）；含 DIRECT 或 COMPATIBLE={1}；兜底 → {2}；全局组={3}' -f $grp.type, (@($grp.all) -contains 'DIRECT' -or @($grp.all) -contains 'COMPATIBLE'), $last.proxy, (@($glb.all) -join ','))
 
 Write-Host ''
 Write-Host '第 10、11 项（关 TUN、退出 Clash）会断网：退出 Claude 后运行 工具\断网演练.ps1。'

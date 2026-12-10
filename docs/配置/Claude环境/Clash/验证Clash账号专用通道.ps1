@@ -144,6 +144,8 @@ $checks = [ordered]@{
   AccountListenerExactlyOnce = (([regex]::Matches($text, ('(?m)^- name: ' + [regex]::Escape($inboundPayload) + '$'))).Count -eq 1)
   # 43866 直接进账号组（listener 带 proxy），切全局、直连模式都不漏；2026-11-11 加。
   AccountListenerPinned = ([regex]::IsMatch($text, ('(?m)^- name: ' + [regex]::Escape($inboundPayload) + '\r?\n(?:  (?!proxy:).*\r?\n)*  proxy: ' + [regex]::Escape($group) + '\r?$')))
+  # 空订阅时组里是 REJECT 而不是 COMPATIBLE（等于直连）；2026-12-11 加。
+  AccountGroupEmptyFallbackReject = ([regex]::IsMatch($text, ('(?m)^- name: ' + [regex]::Escape($group) + '\r?\n(?:  (?!empty-fallback:).*\r?\n)*  empty-fallback: REJECT\r?$')))
   AccountRuleExactlyOnce =(@($liveRules | Where-Object { $_.payload -eq $inboundPayload -and $_.proxy -eq $group }).Count -eq 1)
   ClaudeRulesUseAccountUS = ($liveRules.Count -gt 0 -and $missingClaudeRules.Count -eq 0)
   ClaudeRulesBeforeGeneralRules = $claudeRulesFirst
@@ -153,7 +155,8 @@ $checks = [ordered]@{
   FallbackToAccountUS = $fallbackToAccountUS
   NoBroadTelemetryDnsInAccountUS = $broadTelemetryDnsPoliciesAbsent
   GlobalModeUsesAccountOnly = ($null -ne $globalGroup -and @($globalGroup.all).Count -eq 1 -and @($globalGroup.all)[0] -eq $group -and $globalGroup.now -eq $group)
-  AccountNodeSelected =($null -ne $account -and -not [string]::IsNullOrWhiteSpace($account.now))
+  # 选中的必须是真节点：空组时 now 会是 COMPATIBLE 或 REJECT 占位项，不算选中。
+  AccountNodeSelected =($null -ne $account -and -not [string]::IsNullOrWhiteSpace($account.now) -and $account.now -notin @('COMPATIBLE', 'REJECT', 'DIRECT'))
   MihomoConfigValid = ($validationExit -eq 0)
   SocksHasPublicIp = ($socksIp -match '^(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F:]+)$')
   ClaudeReachableThroughSocks = ($socksTrace.Succeeded -and $claudeStatus -ne '000')

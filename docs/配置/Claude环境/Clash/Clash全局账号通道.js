@@ -76,7 +76,9 @@ function main(config, profileName) {
     name: groupName,
     type: "select",
     "include-all-proxies": true,
-    "exclude-type": "Direct|Reject"
+    "exclude-type": "Direct|Reject",
+    // 2026-12-11：订阅里一个节点都没有时，内核默认往组里塞 COMPATIBLE（等于直连），三个端口会一起直连；改成 REJECT，空订阅就断网。
+    "empty-fallback": "REJECT"
   });
 
   // 全局模式也只走账号组：切到「全局」时内核不看任何规则，所有流量交给 GLOBAL 组，
