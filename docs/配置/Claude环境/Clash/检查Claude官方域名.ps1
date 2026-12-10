@@ -24,6 +24,7 @@ try {
     'formulae.brew.sh', 'googlesource.com',
     'browser-intake-us5-datadoghq.com',
     'hcaptcha.com',  # 登录页人机验证，多站共用；三个入口都已进 ACCOUNT-US（2026-12-02 实测）
+    'challenges.cloudflare.com',  # Cloudflare Turnstile 人机验证，多站共用；通用端口命中订阅自带 DOMAIN 规则进 ACCOUNT-US（2026-12-10 实测）
     'fonts.googleapis.com', 'fonts.gstatic.com',
     'cdnjs.cloudflare.com', 'cdn.jsdelivr.net', 'cdn.tailwindcss.com', 'code.jquery.com', 'unpkg.com',
     'cdn.plot.ly'  # Artifacts 可加载的图表库 CDN，和上面几个同组；通用端口走 Match 兜底进 ACCOUNT-US（2026-12-09 实测）
