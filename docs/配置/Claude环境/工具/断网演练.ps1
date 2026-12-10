@@ -3,7 +3,7 @@
 # 先退出全部 Claude（Desktop、Claude Code、VS Code 里的 Claude 面板），检测到还在运行就停下。
 # Clash 的开关由用户自己点（规矩：AI 不启停 Clash），脚本在终端里提示「现在关 TUN / 退出 Clash」，用户按回车后它来测。
 # 第 9 项「出口挂了」本机不实测，按设计证据验收：2026-11-20 两次用防火墙临时堵出口节点都堵不住
-# （TUN 开着时 Clash 内核给自己加了 WFP 强制放行，压过防火墙阻断；2026-12-11 导出过滤表核实），堵着期间出口 IP 始终是原海外出口。
+# （TUN 开着时 Clash 内核给自己加了 WFP 强制放行，2026-12-11 导出过滤表看到；压过断网过滤是实证，压不压得过防火墙网段阻断未实测），堵着期间出口 IP 始终是原海外出口。
 # 结果写 %LOCALAPPDATA%\ClaudeNetworkGuard\断网演练\（日志-时间.log、结果-时间.json），不打印出口 IP。
 param([ValidateSet('全部', '10', '11')][string] $Drill = '全部', [switch] $Pause)
 $ErrorActionPreference = 'Stop'
