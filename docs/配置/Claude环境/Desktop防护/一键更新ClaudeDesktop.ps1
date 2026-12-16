@@ -1,6 +1,8 @@
 #requires -Version 7.0
 # 一键更新 Claude Desktop（由 更新三端Claude.ps1 调用，一般不单独跑）：-Action Verify 只核验；-Action Update 按审核过的官方包和指纹迁移直连防护、
 # 安装 Desktop、刷新 CLI / 插件指纹，最后跑总检 -Scope Guard 并清理旧安装包。不是管理员时自己弹一次 UAC 起隐藏的管理员工作进程（-Worker）。
+# -WaitRequest（12-17 起三端更新用）：先弹 UAC，管理员进程核对环境后写 已授权.json，等主流程下载完写 请求.json 再动手；只接这一次请求，
+# 等待期间锁住本套脚本不让改，主流程取消、退出或超过 60 分钟就自己退出，什么都不动。
 # Claude 在运行就停止，不强杀、不启动 Claude。参数说明见 更新维护说明.md「脚本」表。
 [CmdletBinding()]
 param(
@@ -16,7 +18,10 @@ param(
     [string]$ResultDirectory,
     [string]$ExpectedUserSid,
     # 日常总检只查这次更新动过的项（Desktop 策略与直连防护，总检 -Scope Guard）；不传时照旧全量总检。由环境卫士经 更新三端Claude.ps1 传入。
-    [switch]$ChangedOnly
+    [switch]$ChangedOnly,
+    # 先授权、后给参数：安装包和指纹从 ResultDirectory 的 请求.json 读；ParentProcessId 是主流程进程，它没了就不再等。
+    [switch]$WaitRequest,
+    [int]$ParentProcessId
 )
 $ErrorActionPreference = 'Stop'
 $PSStyle.OutputRendering = 'PlainText'
@@ -39,6 +44,59 @@ function Quote-Literal([string]$Value) {
 # 管理员进程跑在隐藏窗口里；每步开始、结束往 进度.log 追加一行，由 更新三端Claude.ps1 转印到屏幕。写失败不影响维护。
 function Write-StepProgress([string]$Text) {
     try { Add-Content -LiteralPath (Join-Path $ResultDirectory '进度.log') -Value $Text -Encoding utf8 } catch { }
+}
+function Assert-UpdateArguments {
+    foreach ($value in @($PackagePath,$ApprovedSHA256,$ResumeJournal,$ResultDirectory,$ExpectedUserSid,$PluginApprovedSHA256) + @($CliApprovedSHA256)) { $null = Quote-Literal $value }
+    if ($PluginApprovedSHA256) {
+        if ($Action -ne 'Update') { throw 'PluginApprovedSHA256 只用于 Update。' }
+        if ($PluginApprovedSHA256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'PluginApprovedSHA256 必须是一个 SHA256。' }
+    }
+    if ($CliApprovedSHA256) {
+        if ($Action -ne 'Update') { throw 'CliApprovedSHA256 只用于 Update。' }
+        if (@($CliApprovedSHA256).Count -ne 4 -or @($CliApprovedSHA256 | Where-Object { $_ -notmatch '^[a-fA-F0-9]{64}$' }).Count) { throw 'CliApprovedSHA256 必须是按清单顺序的四个 SHA256。' }
+    }
+}
+function Assert-UpdateInput {
+    if (-not $PackagePath -and -not $CliApprovedSHA256 -and -not $PluginApprovedSHA256) { throw 'Update 至少要提供 Desktop 安装包（PackagePath + ApprovedSHA256）、CliApprovedSHA256 或 PluginApprovedSHA256。' }
+    if ($PackagePath) {
+        if ($ApprovedSHA256 -notmatch '^[a-fA-F0-9]{64}$') { throw '更新前必须提供已审核的官方 MSIX 路径和 ApprovedSHA256；由 更新三端Claude.ps1 下载审核后传入。' }
+        $script:PackagePath = (Resolve-Path -LiteralPath $PackagePath).Path
+        if ([IO.Path]::GetExtension($PackagePath) -ine '.msix' -or (Get-FileHash -LiteralPath $PackagePath).Hash -ne $ApprovedSHA256) { throw '安装包类型或审核哈希不符。' }
+    }
+    if ($ResumeJournal) { $script:ResumeJournal = (Resolve-Path -LiteralPath $ResumeJournal).Path }
+}
+# 授权后到动手前可能隔几十分钟：把管理员进程会用到的脚本全部以「只许别人读」打开，期间谁都改不了、删不了；进程退出时自动放开。
+function Lock-Scripts([string]$Directory) {
+    $script:scriptLocks = @(foreach ($file in Get-ChildItem -LiteralPath $Directory -Recurse -File | Where-Object { $_.Extension -in '.ps1','.cs','.cjs','.js' }) {
+        try { [IO.File]::Open($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read) }
+        catch { throw ('脚本正被别的程序写入，先关掉编辑它的程序再更新：' + $file.FullName) }
+    })
+}
+# 等主流程的 请求.json；取消、主流程退出返回 $false，超时抛错。
+function Wait-Request {
+    $requestPath = Join-Path $ResultDirectory '请求.json'
+    $cancelPath = Join-Path $ResultDirectory '取消.txt'
+    if (Test-Path -LiteralPath $requestPath) { throw '结果目录里已有旧请求，拒绝使用。' }
+    $parent = Get-Process -Id $ParentProcessId -ErrorAction Stop
+    $null = $parent.Handle  # 拿住句柄，进程号被别的程序复用也不会认错
+    $result.Status = 'waiting'
+    Save-Result
+    Get-Date -Format o | Set-Content -LiteralPath (Join-Path $ResultDirectory '已授权.json') -Encoding utf8
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while (-not (Test-Path -LiteralPath $requestPath)) {
+        if ((Test-Path -LiteralPath $cancelPath) -or $parent.HasExited) { return $false }
+        if ($watch.Elapsed.TotalMinutes -ge 60) { throw '后台进程等待下载超时（60 分钟），已自动退出；没有安装、没有改任何规则。' }
+        Start-Sleep -Milliseconds 500
+    }
+    $request = Get-Content -LiteralPath $requestPath -Raw | ConvertFrom-Json
+    $script:PackagePath = [string]$request.PackagePath
+    $script:ApprovedSHA256 = [string]$request.ApprovedSHA256
+    $script:PluginApprovedSHA256 = [string]$request.PluginApprovedSHA256
+    $script:CliApprovedSHA256 = [string[]]@($request.CliApprovedSHA256)
+    $result.WaitSeconds = [math]::Round($watch.Elapsed.TotalSeconds,1)
+    $result.Status = 'running'
+    Save-Result
+    return $true
 }
 function Run-Step([string]$Name, [string]$Script, [string[]]$Arguments, [switch]$AllowFailure) {
     $log = Join-Path $ResultDirectory ($Name + '.log')
@@ -76,30 +134,15 @@ function Remove-UsedPackages([string]$KeepVersion) {
     [ordered]@{Removed=$removed;Kept=$kept;Errors=$errors}
 }
 try {
-    foreach ($value in @($PackagePath,$ApprovedSHA256,$ResumeJournal,$ResultDirectory,$ExpectedUserSid,$PluginApprovedSHA256) + @($CliApprovedSHA256)) { $null = Quote-Literal $value }
-    if ($PluginApprovedSHA256) {
-        if ($Action -ne 'Update') { throw 'PluginApprovedSHA256 只用于 Update。' }
-        if ($PluginApprovedSHA256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'PluginApprovedSHA256 必须是一个 SHA256。' }
-    }
-    if ($CliApprovedSHA256) {
-        if ($Action -ne 'Update') { throw 'CliApprovedSHA256 只用于 Update。' }
-        if (@($CliApprovedSHA256).Count -ne 4 -or @($CliApprovedSHA256 | Where-Object { $_ -notmatch '^[a-fA-F0-9]{64}$' }).Count) { throw 'CliApprovedSHA256 必须是按清单顺序的四个 SHA256。' }
-    }
+    Assert-UpdateArguments
+    if ($WaitRequest -and ($Action -ne 'Update' -or -not $ResultDirectory -or $ParentProcessId -le 0)) { throw 'WaitRequest 只用于 Update，并且要同时给 ResultDirectory 和 ParentProcessId。' }
     if (-not $ResultDirectory) { $ResultDirectory = Join-Path $env:LOCALAPPDATA ('ClaudeNetworkGuard\统一维护-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff')) }
     $ResultDirectory = [IO.Path]::GetFullPath($ResultDirectory)
     $null = New-Item -ItemType Directory -Path $ResultDirectory -Force
     $resultPath = Join-Path $ResultDirectory '结果.json'
     Save-Result
     Assert-Closed
-    if ($Action -eq 'Update') {
-        if (-not $PackagePath -and -not $CliApprovedSHA256 -and -not $PluginApprovedSHA256) { throw 'Update 至少要提供 Desktop 安装包（PackagePath + ApprovedSHA256）、CliApprovedSHA256 或 PluginApprovedSHA256。' }
-        if ($PackagePath) {
-            if ($ApprovedSHA256 -notmatch '^[a-fA-F0-9]{64}$') { throw '更新前必须提供已审核的官方 MSIX 路径和 ApprovedSHA256；由 更新三端Claude.ps1 下载审核后传入。' }
-            $PackagePath = (Resolve-Path -LiteralPath $PackagePath).Path
-            if ([IO.Path]::GetExtension($PackagePath) -ine '.msix' -or (Get-FileHash -LiteralPath $PackagePath).Hash -ne $ApprovedSHA256) { throw '安装包类型或审核哈希不符。' }
-        }
-        if ($ResumeJournal) { $ResumeJournal = (Resolve-Path -LiteralPath $ResumeJournal).Path }
-    }
+    if ($Action -eq 'Update' -and -not $WaitRequest) { Assert-UpdateInput }
     # Docs 是唯一维护源；向上找项目根，再定位 Docs 里的防护目录。
     $root = [IO.DirectoryInfo]$PSScriptRoot
     $relativeSource = 'Docs\配置\Claude环境\Desktop防护'
@@ -116,6 +159,7 @@ try {
         }
         if ($CliApprovedSHA256) { $command += ' -CliApprovedSHA256 ' + ((@($CliApprovedSHA256) | ForEach-Object { Quote-Literal $_ }) -join ',') }
         if ($ChangedOnly) { $command += ' -ChangedOnly' }
+        if ($WaitRequest) { $command += ' -WaitRequest -ParentProcessId ' + $ParentProcessId }
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
         try { $child = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -Verb RunAs -WindowStyle Hidden -PassThru }
         catch { throw ('管理员授权被取消或无法启动；未重试提权。' + $_.Exception.Message) }
@@ -145,6 +189,14 @@ try {
     if ($packages.Count -ne 1) { throw '当前用户 Claude 安装包不唯一或不存在。' }
     $result.Version = [string]$packages[0].Version
     $updater = Join-Path $source '更新ClaudeDesktop.ps1'
+    if ($WaitRequest) {
+        # 上面的策略、身份、已装版本都先核对过再等，有问题当场就报，不会等用户走开了才停。
+        Lock-Scripts (Split-Path $source -Parent)
+        if (-not (Wait-Request)) { $result.Status = 'cancelled'; Save-Result; exit 1 }
+        Assert-UpdateArguments
+        Assert-UpdateInput
+        Assert-Closed
+    }
     if ($Action -eq 'Update' -and $PluginApprovedSHA256) {
         # 插件换目录必须最先做：之后的 CLI 刷新要按清单路径逐个读文件，旧插件目录可能已被 VS Code 清掉。
         $null = Run-Step '插件路径迁移' (Join-Path $source '应用直连防护管理.ps1') @('-Action','MigratePlugin','-ApprovedSHA256',$PluginApprovedSHA256)

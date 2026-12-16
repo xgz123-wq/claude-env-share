@@ -1,12 +1,14 @@
 #requires -Version 7.0
-# 三端更新一键入口：退出 Claude 后运行，一次做完「查三端版本 → CLI 落后就 npm 装 → Desktop 落后就下载官方包并审核
-# → 登记 4 个受保护程序的指纹 → 一次 UAC 完成插件迁移、指纹刷新、Desktop 安装、管理员 Verify、总检、安装包清理」。
+# 三端更新一键入口：退出 Claude 后运行，一次做完「查三端版本 → 要动防护就先弹一次 UAC → CLI 落后就 npm 装 → Desktop 落后就下载官方包并审核
+# → 登记 4 个受保护程序的指纹 → 已授权的管理员进程完成插件迁移、指纹刷新、Desktop 安装、管理员 Verify、总检、安装包清理」。
 # -Action Check：只查版本和指纹，不下载、不提权、不改文件，Claude 开着也能跑。
 # 插件落后时用 VS Code 命令行装指定版本（10-24 实测：pinned、targetPlatform 都不变）；VS Code 开着就停下让用户退出，不强杀。
 # 子脚本的结果一律走文件，屏幕输出只进日志；10-22 之前把屏幕文字当 JSON 解析，curl 的一行报错就让流程假失败。
 # 下载不做跨次续传：没下完的临时文件（Claude-<版本>-下载中.msix）直接删掉重下；10-20 的 416 续传分支就是为跨次续传存在的，删掉后不再有这条分支。
 # 安全边界：文件指纹与清单不同时必须带有效 Anthropic 签名；不结束进程、不改策略、不启动 Claude。
 # 10-24 并入环境卫士：三个版本源改为同时查；Update 加单实例锁；-RunDirectory、-ChangedOnly 只给卫士用，不传时行为不变。
+# 12-17 UAC 提到下载之前：点完「是」就可以离开。管理员进程（一键更新 -WaitRequest）等本脚本写 请求.json 才动手；点「否」时什么都还没下载。
+#       环境卫士靠本文件含 -WaitRequest 判断 UAC 在下载之前，这个字样不能去掉。
 # 11-03 装插件时屏幕报已等秒数和下载重试，不再几分钟没有输出。环境卫士靠本文件含 --install-extension 判断插件能自动装，这个字样不能去掉。
 [CmdletBinding()]
 param(
@@ -267,6 +269,34 @@ function Show-Products($Rows) {
         Say ('  {0,-24} 已装 {1,-12} 最新 {2,-12} {3}' -f $row.Product, $row.Installed, $row.Latest, $mark)
     }
 }
+$resultDirectory = if ($runDir) { Join-Path $runDir '统一维护' }
+$maintainLog = if ($runDir) { Join-Path $runDir '一键更新.log' }
+$maintain = $null
+$requestSent = $false
+# 弹 UAC 并等到管理员进程就绪；点「否」、弹窗超时或环境核对不过就在这里停下，此时还没有下载、没有改文件。
+function Start-Maintainer {
+    $command = '& ' + (Quote-Literal $maintainer) + ' -Action Update -WaitRequest -ParentProcessId ' + $PID + ' -ResultDirectory ' + (Quote-Literal $resultDirectory)
+    if ($ChangedOnly) { $command += ' -ChangedOnly' }
+    $record.Command = $command
+    Save-Record
+    Say '现在弹 UAC，请点「是」；点完就可以离开，后面不再弹…'
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $script:maintain = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) `
+        -NoNewWindow -PassThru -RedirectStandardOutput $maintainLog -RedirectStandardError (Join-Path $runDir '一键更新-错误.log')
+    $null = $maintain.Handle  # 先拿住句柄，进程结束后才读得到 ExitCode
+    while (-not (Test-Path -LiteralPath (Join-Path $resultDirectory '已授权.json'))) {
+        if ($maintain.WaitForExit(300)) {
+            throw ((Get-MaintainError) + '；本次没有下载、没有改任何文件。')
+        }
+    }
+    Mark-Time '授权'
+    Say '已授权，可以离开了；下载和安装会自己走完。'
+}
+function Get-MaintainError {
+    $saved = try { Get-Content -LiteralPath (Join-Path $resultDirectory '结果.json') -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $null }
+    if ($saved.Error) { return [string]$saved.Error }
+    return ('管理员进程提前退出，退出码 ' + $maintain.ExitCode + '；日志：' + $maintainLog)
+}
 
 try {
     Save-Record
@@ -331,6 +361,14 @@ try {
             exit 1
         }
     }
+    # 要动防护才要管理员权限：Desktop 或插件落后，或它们的文件、目录已经变了。只有 CLI 落后时规则仍生效、按签名放行，不弹 UAC。
+    $needAdmin = $record.Products[0].Status -eq 'update_available' -or $pluginBehind
+    if (-not $needAdmin) {
+        $guarded = [pscustomobject]@{ Targets = @($manifest.Targets | Where-Object { $_.Name -notlike 'Claude Code npm*' }) }
+        $needAdmin = @(Get-TargetStatus $guarded $plugin.Exe | Where-Object { $_.State -in 'changed_signed', 'moved' }).Count -gt 0
+    }
+    if ($needAdmin) { Start-Maintainer }
+
     if ($record.Products[1].Status -eq 'update_available') {
         Say ('安装 CLI ' + $cliInstalled + ' → ' + $cliLatest + '（npm，约 1 分钟）…')
         $npmLog = Join-Path $runDir 'CLI安装.log'
@@ -402,22 +440,23 @@ try {
         exit 0
     }
 
-    # 一次 UAC：插件迁移 → 指纹刷新 → Desktop 安装 → 管理员 Verify → 总检 → 启动条件检查 → 安装包清理。
-    $resultDirectory = Join-Path $runDir '统一维护'
-    $command = '& ' + (Quote-Literal $maintainer) + ' -Action Update -ResultDirectory ' + (Quote-Literal $resultDirectory)
-    if ($desktopBehind) { $command += ' -PackagePath ' + (Quote-Literal $package.Path) + ' -ApprovedSHA256 ' + (Quote-Literal $package.SHA256) }
-    $command += ' -CliApprovedSHA256 ' + (@($hashes | ForEach-Object { Quote-Literal $_ }) -join ',')
-    if ($pluginMoved) { $command += ' -PluginApprovedSHA256 ' + (Quote-Literal $pluginApproved) }
-    if ($ChangedOnly) { $command += ' -ChangedOnly' }
-    $record.Command = $command
+    # 通常开头已经授权；只有中途文件又变了才会走到这里补弹。
+    if (-not $maintain) { Start-Maintainer }
+    if ($maintain.HasExited) { throw (Get-MaintainError) }
+    # 已授权的管理员进程：插件迁移 → 指纹刷新 → Desktop 安装 → 管理员 Verify → 总检 → 启动条件检查 → 安装包清理。
+    $request = [ordered]@{
+        PackagePath = $(if ($desktopBehind) { $package.Path }); ApprovedSHA256 = $(if ($desktopBehind) { $package.SHA256 })
+        CliApprovedSHA256 = @($hashes); PluginApprovedSHA256 = $(if ($pluginMoved) { $pluginApproved })
+    }
+    $record.Request = $request
     Save-Record
-    Say '开始更新：接下来会弹一次 UAC，请点「是」…'
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    # 先写临时文件再改名，对方不会读到半截。
+    $requestTemp = Join-Path $resultDirectory '请求-写入中.json'
+    $request | ConvertTo-Json | Set-Content -LiteralPath $requestTemp -Encoding utf8
+    Move-Item -LiteralPath $requestTemp -Destination (Join-Path $resultDirectory '请求.json')
+    $requestSent = $true
+    Say '下载和审核完成，开始安装与核验…'
     # 管理员进程在隐藏窗口里跑，每步开始、结束写一行 进度.log；这里每秒把新的整行转印到屏幕。
-    $maintainLog = Join-Path $runDir '一键更新.log'
-    $maintain = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) `
-        -NoNewWindow -PassThru -RedirectStandardOutput $maintainLog -RedirectStandardError (Join-Path $runDir '一键更新-错误.log')
-    $null = $maintain.Handle  # 先拿住句柄，进程结束后才读得到 ExitCode
     $progressPath = Join-Path $resultDirectory '进度.log'
     $shown = 0
     do {
@@ -462,4 +501,8 @@ catch {
     Say ('失败：' + $record.Error)
     Say ('记录：' + $recordPath + '；防护、日志和安装包都已保留，不要重复提权碰运气，把这条错误交给维护会话处理。')
     exit 1
+}
+finally {
+    # 还没交出请求就结束（失败、已是最新、Ctrl+C）：通知管理员进程退出。桌面图标的窗口带 -NoExit，不能只靠它看本进程退出。
+    if ($maintain -and -not $requestSent -and (Test-Path -LiteralPath $resultDirectory)) { 'cancel' | Set-Content -LiteralPath (Join-Path $resultDirectory '取消.txt') }
 }
