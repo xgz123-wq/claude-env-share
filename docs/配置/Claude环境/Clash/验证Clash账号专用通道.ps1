@@ -155,6 +155,8 @@ $checks = [ordered]@{
   FallbackToAccountUS = $fallbackToAccountUS
   NoBroadTelemetryDnsInAccountUS = $broadTelemetryDnsPoliciesAbsent
   GlobalModeUsesAccountOnly = ($null -ne $globalGroup -and @($globalGroup.all).Count -eq 1 -and @($globalGroup.all)[0] -eq $group -and $globalGroup.now -eq $group)
+  # 账号组里唯一允许的直连是绑死手机网卡的「英国SIM」；2026-12-18 加。
+  AccountGroupNoStrayDirect = $(try { -not (Get-AccountDirectProblem $group) } catch { $false })
   # 选中的必须是真节点：空组时 now 会是 COMPATIBLE 或 REJECT 占位项，不算选中。
   AccountNodeSelected =($null -ne $account -and -not [string]::IsNullOrWhiteSpace($account.now) -and $account.now -notin @('COMPATIBLE', 'REJECT', 'DIRECT'))
   MihomoConfigValid = ($validationExit -eq 0)

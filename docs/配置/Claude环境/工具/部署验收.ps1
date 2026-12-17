@@ -52,10 +52,12 @@ $directRules = @($rules | Where-Object proxy -eq 'DIRECT' | ForEach-Object { "$(
 $extraDirect = @($directRules | Where-Object { $_ -notmatch $allowedDirect })
 $last = $rules[-1]
 $grp = Invoke-ClashApi "/proxies/$group"
+$directProblem = Get-AccountDirectProblem $group   # 唯一允许的直连是绑死手机网卡的「英国SIM」
+if (Test-SimExitSelected $group) { $allowedCountries = @('GB') }
 $glb = Invoke-ClashApi '/proxies/GLOBAL'
 $hosts = Get-Content -LiteralPath (Join-Path $env:SystemRoot 'System32\drivers\etc\hosts') -ErrorAction SilentlyContinue | Where-Object { $_ -notmatch '^\s*#' -and $_ -match 'claude|anthropic' }
-$ok2 = $last.type -eq 'Match' -and $last.proxy -eq $group -and -not $extraDirect -and -not (@($grp.all) -contains 'DIRECT') -and (@($glb.all) -join ',') -eq $group -and -not $hosts
-Add-Result $(if ($ok2) { 'PASS' } else { 'FAIL' }) '2 兜底指向出口组、直连只有规定的几类、出口组和全局组没有 DIRECT、hosts 干净' ('共 {0} 条规则，最后一条 {1} → {2}；直连 {3} 条{4}；出口组 {5} 个节点、含 DIRECT={6}；全局组={7}；hosts 里 Claude 条目 {8} 条' -f $rules.Count, $last.type, $last.proxy, $directRules.Count, $(if ($extraDirect) { '，其中不该直连的：' + ($extraDirect -join '、') } else { '' }), @($grp.all).Count, (@($grp.all) -contains 'DIRECT'), (@($glb.all) -join ','), @($hosts).Count)
+$ok2 = $last.type -eq 'Match' -and $last.proxy -eq $group -and -not $extraDirect -and -not $directProblem -and (@($glb.all) -join ',') -eq $group -and -not $hosts
+Add-Result $(if ($ok2) { 'PASS' } else { 'FAIL' }) '2 兜底指向出口组、直连只有规定的几类、出口组和全局组没有多余直连、hosts 干净' ('共 {0} 条规则，最后一条 {1} → {2}；直连 {3} 条{4}；出口组 {5} 个成员，{6}；全局组={7}；hosts 里 Claude 条目 {8} 条' -f $rules.Count, $last.type, $last.proxy, $directRules.Count, $(if ($extraDirect) { '，其中不该直连的：' + ($extraDirect -join '、') } else { '' }), @($grp.all).Count, $(if ($directProblem) { $directProblem } else { '没有多余直连' }), (@($glb.all) -join ','), @($hosts).Count)
 
 # 3. 国内直连
 $r3 = @(Invoke-TunProbe 'www.baidu.com' 'https://www.baidu.com/'; Invoke-TunProbe 'www.bilibili.com' 'https://www.bilibili.com/')
@@ -97,8 +99,8 @@ Add-Result $(if ($ks.Succeeded) { 'PASS' } else { 'FAIL' }) '7/8 全局断网开
 
 # 9. 出口挂了必须断：设计证据
 # 空组时内核塞 COMPATIBLE（等于直连）；JS 已设 empty-fallback: REJECT，这里再防一次（2026-12-11）。
-$ok9 = $grp.type -eq 'Selector' -and -not (@($grp.all) -contains 'DIRECT') -and -not (@($grp.all) -contains 'COMPATIBLE') -and $last.proxy -eq $group -and (@($glb.all) -join ',') -eq $group
-Add-Result $(if ($ok9) { 'PASS' } else { 'FAIL' }) '9 出口挂了必须断（设计证据，未实测）' ('出口组类型 {0}（手选，不自动换节点）；含 DIRECT 或 COMPATIBLE={1}；兜底 → {2}；全局组={3}' -f $grp.type, (@($grp.all) -contains 'DIRECT' -or @($grp.all) -contains 'COMPATIBLE'), $last.proxy, (@($glb.all) -join ','))
+$ok9 = $grp.type -eq 'Selector' -and -not $directProblem -and $last.proxy -eq $group -and (@($glb.all) -join ',') -eq $group
+Add-Result $(if ($ok9) { 'PASS' } else { 'FAIL' }) '9 出口挂了必须断（设计证据，未实测）' ('出口组类型 {0}（手选，不自动换节点）；多余直连={1}；兜底 → {2}；全局组={3}' -f $grp.type, [bool]$directProblem, $last.proxy, (@($glb.all) -join ','))
 
 Write-Host ''
 Write-Host '第 10、11 项（关 TUN、退出 Clash）会断网：退出 Claude 后运行 工具\断网演练.ps1。'

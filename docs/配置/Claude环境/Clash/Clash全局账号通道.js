@@ -72,14 +72,40 @@ function main(config, profileName) {
   config["proxy-groups"] = config["proxy-groups"].filter(function (group) {
     return !group || group.name !== groupName;
   });
-  config["proxy-groups"].unshift({
+  // 英国 SIM 出口：手机用 USB 共享网络接电脑，只从名叫 UK-SIM-USB 的网卡出去；线拔了就报「找不到网卡」，不会改走家里宽带。
+  // 不能填 WLAN：手机热点和家里 WiFi 共用这块网卡，连回家里 WiFi 就变成国内 IP 出去。
+  // 外面包一层组：ACCOUNT-US 会排除 direct 类型的节点，直接放进去会被剔掉。
+  var simAdapter = "UK-SIM-USB";
+  var simNode = "英国SIM网卡";
+  var simGroup = "英国SIM";
+  // 订阅里的同名节点、同名组先清掉：重名会让整份配置校验失败。
+  function notSimName(item) {
+    return item && item.name !== simNode && item.name !== simGroup;
+  }
+  config.proxies = (Array.isArray(config.proxies) ? config.proxies : []).filter(notSimName);
+  config["proxy-groups"] = config["proxy-groups"].filter(notSimName);
+  // 英国 SIM 排最后：选中的节点被订阅删掉时，内核会自动改选第一个，排第一就会悄悄换成英国出口。
+  // 订阅里没有可用节点时不加英国 SIM，免得没人点选就自动用上它；照旧写 include-all-proxies，走 empty-fallback 断网。
+  var accountMembers = config.proxies.filter(function (proxy) {
+    return proxy.name && !/^(direct|reject)$/i.test(proxy.type);
+  }).map(function (proxy) { return proxy.name; });
+  config.proxies.push({
+    name: simNode, type: "direct", udp: true, "ip-version": "ipv4", "interface-name": simAdapter
+  });
+  config["proxy-groups"].unshift({ name: simGroup, type: "select", proxies: [simNode], "empty-fallback": "REJECT" });
+  var accountGroup = {
     name: groupName,
     type: "select",
-    "include-all-proxies": true,
     "exclude-type": "Direct|Reject",
     // 2026-12-11：订阅里一个节点都没有时，内核默认往组里塞 COMPATIBLE（等于直连），三个端口会一起直连；改成 REJECT，空订阅就断网。
     "empty-fallback": "REJECT"
-  });
+  };
+  if (accountMembers.length) {
+    accountGroup.proxies = accountMembers.concat([simGroup]);
+  } else {
+    accountGroup["include-all-proxies"] = true;
+  }
+  config["proxy-groups"].unshift(accountGroup);
 
   // 全局模式也只走账号组：切到「全局」时内核不看任何规则，所有流量交给 GLOBAL 组，
   // 内核自带的 GLOBAL 默认选 DIRECT（2026-11-10 误切全局，43865/43866 因此直连）。自定义后只剩 ACCOUNT-US 一个选项。
@@ -120,9 +146,11 @@ function main(config, profileName) {
   });
   config.dns["nameserver-policy"] = newPolicy;
 
-  // 2026-09-11 DNS 分层：不覆盖 nameserver、direct-nameserver 或 fallback。
+  // 2026-09-11 DNS 分层：不覆盖 nameserver 或 fallback（direct-nameserver 见下面，2026-12-17 起去掉）。
   // 这样飞书等普通应用的 DNS 不依赖 ACCOUNT-US；Claude 域名仍由上方 policy 加固。
   config.dns.enable = true;
+  // 英国 SIM 是 direct 类型：有 direct-nameserver 时，Claude 域名会改由它解析（可能是国内 DNS）。去掉后按上面的 policy 查。
+  delete config.dns["direct-nameserver"];
 
   // Windows 多网卡 DNS 旁路防护：ETW 已确认 WLAN 与 TUN 并行代查。
   config.tun = config.tun || {};

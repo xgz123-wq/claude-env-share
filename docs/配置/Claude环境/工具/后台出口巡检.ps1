@@ -104,6 +104,9 @@ function Add-Item([ValidateSet('PASS', 'WARN', 'FAIL')][string] $State, [string]
   $items.Add([pscustomobject]@{ Status = $State; Item = $Item; Evidence = $Evidence; IP = $IP })
 }
 
+# 选着「英国SIM」时出口必须是 GB：手机连了 WiFi 或换成国内卡，国家会变，这里是电脑上唯一能发现它的地方（2026-12-18）。
+if (-not $PSBoundParameters.ContainsKey('ExpectedLoc')) { try { if (Test-SimExitSelected) { $ExpectedLoc = @('GB') } } catch { } }
+
 # 1. 三个出口，并行查；单个请求最多 12 秒，失败再试一次（线路慢时偶发握手超时）。
 $exits = @(
   [pscustomobject]@{ Name = '通用（Claude Code / VS Code 插件）'; Type = 'http'; Port = (Get-DeployPort 通用) }
@@ -121,7 +124,7 @@ foreach ($exit in $exits) {
   $loc = if ($SimulateLoc) { $SimulateLoc } else { $r.Loc }
   $label = "出口：$($exit.Name) $($exit.Port)"
   if (-not $r.IP) { Add-Item WARN $label '连不上 Claude（Clash 没开或线路慢）；不会因此直连，只是暂时用不了' }
-  elseif ($loc -notin $ExpectedLoc) { Add-Item FAIL $label "Claude 看到的国家是 $loc（IP $($r.IP)），应为 $($ExpectedLoc -join '/')；可能在直连或节点不对" $r.IP }
+  elseif ($loc -notin $ExpectedLoc) { Add-Item FAIL $label "Claude 看到的国家是 $loc（IP $($r.IP)），应为 $($ExpectedLoc -join '/')；可能在直连或节点不对$(if (($ExpectedLoc -join '') -eq 'GB') { '；现在选的是英国SIM，先看手机是不是连了 WiFi 或换了卡' })" $r.IP }
   else { Add-Item PASS $label "$loc（IP $($r.IP)）" $r.IP }
 }
 
@@ -141,6 +144,12 @@ try {
 } catch {
   Add-Item WARN 'Clash 模式' ("读不到 Clash 内核：" + $_.Exception.Message)
 }
+
+# 2b. 账号组里除了绑死手机网卡的「英国SIM」，不许有别的直连。
+try {
+  $directProblem = Get-AccountDirectProblem
+  if ($directProblem) { Add-Item FAIL '账号组成员' $directProblem } else { Add-Item PASS '账号组成员' '没有多余的直连' }
+} catch { Add-Item WARN '账号组成员' ('读不到 Clash 内核：' + $_.Exception.Message) }
 
 # 3. 防火墙总开关 + 两条网段阻断（同一个脚本，一键总检和卫士 S7 也按它的口径）。
 if ($SimulateFirewallOff) {

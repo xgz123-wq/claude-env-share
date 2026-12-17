@@ -92,3 +92,29 @@ function Invoke-ClashApi {
     $pipe.Dispose()
   }
 }
+
+# ---------- 英国 SIM 出口（2026-12-18） ----------
+# ACCOUNT-US 里唯一允许的直连，是绑死手机网卡的「英国SIM」；名字只在 Clash\Clash全局账号通道.js 维护，这里读它。
+function Get-SimExitNames {
+  $js = [IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot -Parent) 'Clash\Clash全局账号通道.js'))
+  $read = { param($n) [regex]::Match($js, 'var ' + $n + ' = "([^"]+)";').Groups[1].Value }
+  [pscustomobject]@{ Adapter = (& $read 'simAdapter'); Node = (& $read 'simNode'); Group = (& $read 'simGroup') }
+}
+# 核对账号组的每个成员：有问题返回一句话，没问题返回空串。只看名字查不出包在组里的直连，所以按内核给的类型和绑定网卡查。
+function Get-AccountDirectProblem([string] $Group = 'ACCOUNT-US') {
+  $sim = Get-SimExitNames
+  $all = (Invoke-ClashApi '/proxies').proxies
+  foreach ($name in @($all.$Group.all)) {
+    $member = $all.$name
+    if ($name -eq $sim.Group) {
+      if ((@($member.all) -join '|') -ne $sim.Node) { return "「$name」里应该只有「$($sim.Node)」，现在是：$(@($member.all) -join '、')" }
+      $node = $all.($sim.Node)
+      if ($node.type -ne 'Direct' -or $node.interface -ne $sim.Adapter) { return "「$($sim.Node)」没有绑死网卡 $($sim.Adapter)（类型 $($node.type)，绑定「$($node.interface)」），可能走家里宽带直连" }
+    } elseif (-not $member -or $member.type -in @('Direct', 'Compatible', 'Pass') -or $member.all) {
+      return "$Group 里有不该出现的成员「$name」（类型 $($member.type)）"
+    }
+  }
+  ''
+}
+# 现在选的是不是英国 SIM。
+function Test-SimExitSelected([string] $Group = 'ACCOUNT-US') { [string](Invoke-ClashApi "/proxies/$Group").now -eq (Get-SimExitNames).Group }

@@ -4,7 +4,7 @@
 # 规则：名称带 yyyyMMdd 日期且距今 >= KeepDays 天的目录/文件删除；
 #       更新记录-*、受控更新-*、统一维护-*、基线刷新备份-*、插件迁移-* 每个位置各保留最新一个，作为最近一次更新的证据
 #       （插件迁移-* 是 应用直连防护-最近操作.json 的 Backup 指向的回滚证据）；
-#       claude-network-probe.exe 和不带日期的项目永不处理。
+#       claude-network-probe.exe、攻防演练-*（靶场脚本和原始数据，说明/攻防演练记录.md 要用）和不带日期的项目永不处理。
 [CmdletBinding()]
 param(
     [int]$KeepDays = 7,
@@ -17,7 +17,7 @@ $roots = @(Join-Path $env:LOCALAPPDATA 'ClaudeNetworkGuard') + @(Get-ChildItem -
 $keepLatest = @('更新记录','受控更新','统一维护','基线刷新备份','插件迁移')
 $candidates = @()
 foreach ($root in @($roots | Where-Object { Test-Path -LiteralPath $_ })) {
-    $items = @(Get-ChildItem -LiteralPath $root -Force | Where-Object { $_.Name -ne 'claude-network-probe.exe' } | ForEach-Object {
+    $items = @(Get-ChildItem -LiteralPath $root -Force | Where-Object { $_.Name -ne 'claude-network-probe.exe' -and $_.Name -notlike '攻防演练-*' } | ForEach-Object {
         $m = [regex]::Match($_.Name, '^(?<group>.+?)-(?<date>20\d{6})')
         if ($m.Success) { [pscustomobject]@{Item=$_;Group=$m.Groups['group'].Value;Date=[datetime]::ParseExact($m.Groups['date'].Value,'yyyyMMdd',$null)} }
     })
